@@ -22,7 +22,12 @@ session's name (Claude's `/rename`) stay the same.
   a click beside it doesn't close it.
 - **Go To** (`picker-named`): Herdr's Go To popup (640 px wide, top, offset 40) with one more row kind: under
   each tab, every named pane as a 28 px row `↳ <name>`, indented 32 px, with the program name dimmed on the
-  right. Placeholder: "Go to a tab, pane, space or agent…".
+  right. While filtering, an unnamed terminal pane whose title matches gets the same row, `↳ <title>`
+  (for Claude Code, the session's name). Placeholder: "Go to a tab, pane, space or agent…". With an
+  empty filter, a "recent" group comes first: up to 10 agents as 32 px rows (status glyph,
+  "space / tab / name", how long ago dimmed on the right: `now`, `4 min`, `3 h`, `2 d`).
+  The name is the pane's name, else the terminal's title (for Claude Code, the session's name); with
+  neither, the row reads just "space / tab".
 
 ## How it behaves
 
@@ -53,12 +58,21 @@ session's name (Claude's `/rename`) stay the same.
 - A mod pane (Files, Changes) has no terminal: `cmd-f2` there shows the warning toast "This pane has no
   terminal" and closes the dialog at once.
 - Go To with an empty filter shows every named pane under its tab; as in Herdr's picker, tabs of quiet spaces
-  (no agent running) stay folded under "earlier" until expanded or filtered. The filter is trimmed. A tab
-  matches on its space name, tab name, agent programs and its terminals' titles (e.g. a Claude Code session
-  title); a named pane shows when its name matches or its tab matches. The selection goes to the first row
-  that matches by itself, and a named pane under a matching tab wins over the tab; after that it stays on the
-  same row while live titles and statuses reorder the list. Enter or click on a pane row runs `tab.select`,
+  (no agent running) stay folded under "earlier" until expanded or filtered. The filter ignores case and
+  diacritics ("znacke" finds "značke") and is split into words that must all match, in any order
+  ("košarici značke"). A tab matches on its space name, tab name, agent programs and its terminals' titles
+  (e.g. a Claude Code session title). A pane row matches on its name and title, with words naming its space,
+  tab or program allowed too, as long as one word is its own ("shop značke"); a named pane shows when it
+  or its tab matches, an unnamed one only when it matches. A title that is just the program's name
+  ("Claude Code", "zsh") counts for the tab only, so "claude" lists tabs, not every session. The selection
+  goes to the first row that matches by itself, and a pane row under a matching tab wins over the tab, so
+  typing a session's name and Enter lands on that pane; after that it stays on the same row while live
+  titles and statuses reorder the list. Enter or click on a pane row runs `tab.select`,
   then `pane.focus`. `ctrl+d` closes a tab row as before and does nothing on a pane row.
+- Recent agents: Go To lists the agents that last started or finished work, by `agents()` `since` (when
+  the agent's reported state last changed), newest first, without the one you are on, and opens on the
+  first. Focusing an agent, or looking at a done one, does not move it. Enter or click runs
+  `agent.focus {terminal}`. While you type, the group is hidden and Go To filters as before.
 - Agent statuses (working, blocked, done, idle) look exactly as in Herdr's `pane` and `picker`.
 
 ## Built from
@@ -77,13 +91,20 @@ session's name (Claude's `/rename`) stay the same.
   `cx.timer.every(1000)`, which compares the pane's label and terminal title with the last tick and, on a
   change, finds the session: `hc get <t> --json` → `foreground.pid` → `~/.claude/sessions/<pid>.json`. A
   changed label pushes (`hc send`), a changed title pulls (`hc label`); one sync at a time.
-- `mods/picker-named`: `mod.clone picker` plus `names.js` (pure, no Herdr import): `tabMatch(...)` decides a
-  tab's own match and its named pane rows (from all `terminals()`, as the header reads them), `firstPick(rows)`
-  the row selected while filtering, `rowKey(row)` the identity the selection follows.
+- `mods/picker-named`: `mod.clone picker` plus `names.js` (pure, no Herdr import): `matches(text, filter)`
+  (NFD, combining marks dropped, lower case; every word somewhere), `tabMatch(...)` decides a tab's own match
+  and its pane rows (named panes from all `terminals()`, as the header reads them, plus unnamed panes whose
+  title matches while filtering), `firstPick(rows)`
+  the row selected while filtering, `rowKey(row)` the identity the selection follows (`recent:<address>` for
+  a recent row). `recent.js` (pure): `recentAgents(agents, current, n = 10)` returns the agents with a known
+  `since`, newest first, without `focused().terminal`; `ago(since, now)` the row's time;
+  `recentTitle(agent, paneName)` the row's title.
+  Recent rows are pickable rows of kind `recent` under
+  a `head` row without a space.
 - Tests (Node 22.7 or newer for module detection; tested on Node 24.15), in each mod folder:
   `node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test label.test.mjs` (pane-rename),
-  `... --test zoom.test.mjs` and `... --test sync.test.mjs` (pane-named), and `... --test names.test.mjs`
-  (picker-named).
+  `... --test zoom.test.mjs` and `... --test sync.test.mjs` (pane-named), and
+  `... --test names.test.mjs` and `... --test recent.test.mjs` (picker-named).
 - Hook-up, outside the mods:
   - `keys.json`: `cmd-p` (Herdr's own Go To key) → `mod.open:picker-named`, `cmd-f2` → `mod.open:pane-rename`.
   - Each layout that should show names in pane headers: in its tab block (`"content": { "tab": "active", ... }`)
@@ -93,7 +114,7 @@ session's name (Claude's `/rename`) stay the same.
     edit `layouts/<clone>.json`.
   - Only the Go To key opens `picker-named`; the Terminals layout's space chip and `main`'s sidebar search keep
     opening Herdr's own picker.
-- Commands used: `tab.select`, `pane.focus`. Program run: `hc label`.
+- Commands used: `tab.select`, `pane.focus`, `agent.focus`. Program run: `hc label`.
 
 ## Watch out
 
@@ -114,10 +135,13 @@ session's name (Claude's `/rename`) stay the same.
   then the text is pasted after them and sent as one message.
 - The sync runs only in panes on screen: a pane in a background tab catches up on its next change after it
   shows. Only `~/.claude` is read, not another `CLAUDE_CONFIG_DIR`.
+- Recent agents follow Herdr's `since`: a working agent shows when it started working (its glyph spins), and
+  an agent whose core reports no time (older cores, for remote agents) is not listed. The time is worked out
+  when Go To draws: an open Go To redraws when agents change, not every minute.
 
 ## Done when
 
-1. `herdr-app check` passes for all three mods; all four test files are green.
+1. `herdr-app check` passes for all three mods; all six test files are green.
 2. `cmd-f2` on a terminal pane, type "api server", Enter: `hc get <t>` shows `pane.name: api server` and the
    pane header shows it.
 3. From another tab, `cmd-p`, type "api server": the `↳ api server` row is selected; Enter focuses that pane.
@@ -130,3 +154,9 @@ session's name (Claude's `/rename`) stay the same.
    renamed to: api server" and `~/.claude/sessions/<pid>.json` has `"name": "api server", "nameSource": "user"`.
 8. In that Claude, `/rename db work`: within about a second the header shows "db work" and `hc get <t>` shows
    `pane.name: db work`.
+9. Let agent A finish a turn, then agent B, then focus a third agent C and `cmd-p`: "recent" is on top with
+   B selected (`now`), then A; C is not listed. Focusing A and coming back does not reorder them; Enter
+   focuses B. Typing a filter hides "recent".
+10. An unnamed Claude Code pane whose session is named "značke v košarici", in a tab with other
+    panes; from another tab, `cmd-p`, type "kosarici znacke": its `↳ značke v košarici` row is
+    selected under its tab, and Enter focuses that pane. Typing "claude" lists no `↳ Claude Code` rows.

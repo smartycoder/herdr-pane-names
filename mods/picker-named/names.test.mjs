@@ -2,7 +2,7 @@
 //   node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test names.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { tabMatch, firstPick, rowKey } from "./names.js";
+import { matches, tabMatch, firstPick, rowKey } from "./names.js";
 
 const pane = (pane, tab, terminal, title, program) => ({ pane, tab, terminal, title, program: { name: program } });
 const PANES = [
@@ -136,4 +136,63 @@ test("rowKey identifies a row across rebuilds", () => {
   assert.equal(rowKey({ kind: "space", machine: "vps" }), "space:vps");
   assert.equal(rowKey({ kind: "earlier", count: 3 }), "earlier:");
   assert.equal(rowKey(undefined), null);
+});
+
+test("rowKey tells recent agent rows apart, and from the same agent's tab row", () => {
+  assert.equal(rowKey({ kind: "recent", agent: { address: "t3" } }), "recent:t3");
+  assert.notEqual(rowKey({ kind: "recent", agent: { address: "t3" } }), rowKey({ kind: "recent", agent: { address: "t4" } }));
+});
+
+// Panes found by their terminal title (a Claude Code session's name), and the fuzzy filter.
+const SESSION = pane("p5", "tb1", "t5", "WEB-12 značke v košarici", "Claude Code");
+const runWith = (extra, filter) =>
+  tabMatch({ space: "Shop", tab: { id: "tb1", name: "api" }, programs: ["Claude Code"], panes: [...PANES, ...extra], terminals: TERMINALS, filter });
+
+test("an unnamed pane is listed by its title when the title matches", () => {
+  const m = runWith([SESSION], "značke");
+  assert.equal(m.hit, true);
+  assert.deepEqual(m.panes.find((p) => p.pane === "p5"), { pane: "p5", name: "WEB-12 značke v košarici", program: "Claude Code", hit: true });
+});
+
+test("the matching session's row is picked over its tab", () => {
+  const m = runWith([SESSION], "značke");
+  const rows = [ctx("tb1", m.hit), ...m.panes.map((p) => ({ kind: "pane", ctx: { id: "tb1" }, ...p }))];
+  assert.equal(rows[firstPick(rows)].pane, "p5");
+});
+
+test("no filter lists only named panes, no titles", () => {
+  assert.deepEqual(names(runWith([SESSION], "")), ["deploy staging", "logs app-01"]);
+});
+
+test("a title that is just the program name adds no row and no hit", () => {
+  const fresh = pane("p6", "tb1", "t6", "Claude Code", "Claude Code");
+  const named = pane("p7", "tb1", "t7", "Claude Code", "Claude Code");
+  const terminals = [...TERMINALS, { address: "t7", labels: { "pane.name": "review" } }];
+  const m = tabMatch({ space: "Shop", tab: { id: "tb1", name: "api" }, programs: ["Claude Code"], panes: [...PANES, fresh, named], terminals, filter: "claude" });
+  assert.equal(m.hit, true);
+  assert.ok(!m.panes.some((p) => p.pane === "p6"));
+  assert.equal(m.panes.find((p) => p.pane === "p7").hit, false);
+});
+
+test("a named pane hits on its title too", () => {
+  assert.equal(run("checkout").panes.find((p) => p.pane === "p1").hit, true);
+});
+
+test("case and diacritics do not matter, either way", () => {
+  assert.ok(names(runWith([SESSION], "znacke")).includes("WEB-12 značke v košarici"));
+  assert.ok(names(runWith([SESSION], "ZNAČKE")).includes("WEB-12 značke v košarici"));
+  assert.equal(matches("Značke", "znacke"), true);
+  assert.equal(matches("znacke", "značke"), true);
+});
+
+test("words match in any order, each somewhere", () => {
+  assert.equal(runWith([SESSION], "košarici značke").panes.find((p) => p.pane === "p5")?.hit, true);
+  assert.equal(matches("WEB-12 značke v košarici", "košarici web"), true);
+  assert.equal(matches("WEB-12 značke v košarici", "značke deploy"), false);
+  assert.equal(matches("anything", "   "), true);
+});
+
+test("a word may name the pane's space or tab, but the tab alone lists no titles", () => {
+  assert.equal(runWith([SESSION], "shop značke").panes.find((p) => p.pane === "p5")?.hit, true);
+  assert.ok(!runWith([SESSION], "api").panes.some((p) => p.pane === "p5"));
 });

@@ -1,10 +1,13 @@
 // Modified from Herdr's shipped `picker` mod (Herdr 0.1.15, Apache-2.0): adds pane names (pane.name label).
 // Go to a tab or a named pane (picker-named: a clone of Herdr's picker; a pane's name is the
 // pane.name label on its terminal, see names.js and the pane-rename mod). Named panes are rows
-// under their tab; the filter also matches pane names and the tab's terminal titles, and is
-// trimmed (Herdr's picker is not). The selection follows its row (rowKey), not its index, since
-// live titles and statuses reorder rows. Opened by the Go To key (keys.json: mod.open:picker-named); the
-// Terminals layout's space chip still opens Herdr's own picker (popup, at: "top"). Spaces with
+// under their tab; the filter also matches pane names and the tab's terminal titles, and a
+// pane whose title matches (a Claude Code session's name) shows as its own row. The filter folds
+// case and diacritics and takes its words in any order (Herdr's picker does neither). The
+// selection follows its row (rowKey), not its index, since live titles and statuses reorder rows. Opened by the Go To key (keys.json: mod.open:picker-named); the
+// Terminals layout's space chip still opens Herdr's own picker (popup, at: "top"). With no filter,
+// "recent" comes first: up to 10 agents that last started or finished work, newest first, with how
+// long ago, without the one you are on (recent.js), and Go To opens on the first. Spaces with
 // something that needs you come first, quiet spaces (no agent running)
 // fold into "earlier". Type to filter, ↑/↓ and Enter to go, ctrl+d to close
 // a tab, Esc to leave. Last rows: new work (a tab here, a space on this
@@ -12,8 +15,9 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { agents, spaces, terminals, panes, run, hc, theme, settings, props, closeOverlay, openOverlay, shared, setShared } from "herdr";
+import { agents, spaces, terminals, panes, run, hc, theme, settings, props, closeOverlay, openOverlay, shared, setShared, focused } from "herdr";
 import { tabMatch, firstPick, rowKey } from "./names.js";
+import { recentAgents, recentTitle, ago } from "./recent.js";
 
 const MARK = { ansi6: "#22a99a", ansi3: "#e3814f", ansi4: "#5b8def", ansi5: "#8b7cf6", ansi2: "#3fae6a", ansi1: "#d9649a" };
 
@@ -107,6 +111,12 @@ export default class Picker extends View {
     const quiet = groups.filter((p) => !p.w.status && p.ctxs.length);
     busy.sort((a, b) => (b.w.status === "blocked") - (a.w.status === "blocked"));
     const out = [];
+    // With no filter, the agents that last started or finished work come first (recent.js).
+    if (!f) {
+      const recent = recentAgents(all, focused()?.terminal);
+      if (recent.length) out.push({ kind: "head", label: "recent" });
+      for (const a of recent) out.push({ kind: "recent", agent: a, name: recentTitle(a, allTerminals.find((x) => x.address === a.address)?.labels?.["pane.name"]) });
+    }
     const add = (p) => {
       out.push({ kind: "head", w: p.w });
       for (const c of p.ctxs) {
@@ -136,7 +146,8 @@ export default class Picker extends View {
       return;
     }
     this.close();
-    if (r.kind === "ctx") run("tab.select", { id: r.ctx.id });
+    if (r.kind === "recent") run("agent.focus", { terminal: r.agent.address });
+    else if (r.kind === "ctx") run("tab.select", { id: r.ctx.id });
     else if (r.kind === "pane") {
       run("tab.select", { id: r.ctx.id });
       run("pane.focus", { pane: r.pane });
@@ -154,8 +165,8 @@ export default class Picker extends View {
     const t = theme();
     const rows = this.rows();
     const pickable = rows.filter((r) => r.kind !== "head");
-    // Opens on where you are.
-    if (this.at === null) this.at = Math.max(0, pickable.findIndex((r) => r.kind === "ctx" && r.w.active && r.ctx.active));
+    // Opens on the latest active agent (the first recent row), else on where you are.
+    if (this.at === null) this.at = pickable[0]?.kind === "recent" ? 0 : Math.max(0, pickable.findIndex((r) => r.kind === "ctx" && r.w.active && r.ctx.active));
     // Keep the same row selected when rows above it come or go.
     if (this.selKey) {
       const i = pickable.findIndex((r) => rowKey(r) === this.selKey);
@@ -167,7 +178,7 @@ export default class Picker extends View {
     // One continuous strip: each row (and the group title before it) at a fixed
     // y. Scrolling moves the strip only as far as it takes to keep the selected
     // row in view, so the arrows can't run the selection off the list.
-    const H = { head: 29, earlier: 35, new: 36, ctx: 32, space: 32, pane: 28 };
+    const H = { head: 29, earlier: 35, new: 36, ctx: 32, space: 32, pane: 28, recent: 32 };
     const tops = [];
     let y = 0;
     rows.forEach((r) => { tops.push(y); y += H[r.kind] ?? 32; });
@@ -188,6 +199,9 @@ export default class Picker extends View {
     const visible = (i) => !fixed || (tops[i] + (H[rows[i].kind] ?? 32) > this.scroll && tops[i] < this.scroll + height);
 
     const row = (r) => {
+      if (r.kind === "head" && !r.w) {
+        return h_flex().px(10).pt(10).pb(3).text_size(11).font_semibold().text_color(t.dim).child(r.label);
+      }
       if (r.kind === "head") {
         return h_flex()
           .px(10)
@@ -236,6 +250,25 @@ export default class Picker extends View {
           .on_click(() => this.go(r))
           .child(div().w(12).child("+"))
           .child(label);
+      }
+      if (r.kind === "recent") {
+        return h_flex()
+          .id(`pk-recent-${r.agent.address}`)
+          .mx(4)
+          .px(10)
+          .h(32)
+          .rounded(7)
+          .gap(10)
+          .items_center()
+          .cursor_pointer()
+          .when(on, (el) => el.bg(t.hover))
+          .hover((s) => s.bg(t.hover))
+          .on_click(() => this.go(r))
+          .child(this.glyph(t, r.agent.status))
+          .child(div().flex_1().truncate().text_color(t.foreground).child(r.name))
+          // Computed at render: an open Go To re-renders when agents change, not every minute (shortcut;
+          // upgrade path: a 60 s cx.spawn timer that calls cx.notify while open).
+          .child(div().text_size(11).text_color(t.dim).child(ago(r.agent.since, Date.now())));
       }
       if (r.kind === "pane") {
         return h_flex()
